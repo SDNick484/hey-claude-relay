@@ -12,7 +12,7 @@ requires-python = ">=3.13"
 # Every runtime package here is already in the dependency trees of the two SDKs (anthropic, mcp).
 # Pinned exactly; uv.lock pins the rest of the tree with hashes. Dependabot bumps both together.
 dependencies = [
-    "anthropic==2.13.0",      # the Claude API client (manual tool loop on messages.create)
+    "anthropic==2.14.0",      # the Claude API client (manual tool loop on messages.create)
     "mcp==2.3.0",             # the MCP client over Streamable HTTP
     "pyjwt[crypto]==2.15.1",  # verifying Cloudflare Access assertions
     "starlette==1.10.0",      # the HTTP app
