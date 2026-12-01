@@ -189,3 +189,12 @@ async def test_the_timeout_sentence_reads_naturally():
     async with sdk_stub("matinee", {"slow": slow}) as stub, servers(MATINEE, stub).session() as s:
         out = await s.call("matinee", "slow", {}, timeout=0.123456)
     assert out.text.startswith("The relay stopped waiting for this tool after 0.12 seconds.")
+
+
+async def test_the_warning_for_a_lost_link_names_the_underlying_failure(caplog):
+    async with sdk_stub("house", {"a": lambda: "x"}) as stub:
+        stub.fail = True
+        async with servers(HOUSE, stub).session() as s:
+            await s.call("house", "a", {}, timeout=5)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "house" in r.getMessage()]
+    assert warnings and all("ExceptionGroup" not in w for w in warnings)

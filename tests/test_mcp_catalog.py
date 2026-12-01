@@ -1,8 +1,10 @@
 import logging
 
+import httpx2
+
 from conftest import COOKBOOKS_BEARER, COOKBOOKS_NONE, MATINEE, TWO_SERVERS, FakeClock, load_toml, servers
 from hey_claude_relay.config import ProfileConfig, Secrets
-from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers, server_url
+from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers, failure_kinds, server_url
 from hey_claude_relay.profiles import EVERYTHING
 from stubs import legacy_stub, sdk_stub
 
@@ -261,3 +263,34 @@ def test_server_url_is_the_configured_address_or_the_one_in_the_environment():
     by_name = {s.name: s for s in cfg.server}
     assert server_url(by_name["matinee"], secrets) == "http://127.0.0.1:9001/mcp"
     assert server_url(by_name["cookbooks"], secrets) == "https://ha.example.com/api/webhook/mcp_not-a-real-id"
+
+
+def test_failure_kinds_names_the_leaves_of_a_group_and_never_their_text():
+    group = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [
+            httpx2.ConnectError("secret-host.example.com refused"),
+            ExceptionGroup("inner", [TimeoutError("took a while"), httpx2.ConnectError("again")]),
+        ],
+    )
+    kinds = failure_kinds(group)
+    assert kinds == "ConnectError, TimeoutError"
+    assert "secret-host" not in kinds and "refused" not in kinds
+
+
+def test_failure_kinds_of_a_plain_exception_is_its_type():
+    assert failure_kinds(ValueError("secret value")) == "ValueError"
+
+
+def test_failure_kinds_is_bounded():
+    kinds = failure_kinds(ExceptionGroup("many", [type(f"Kind{i}", (Exception,), {})("x") for i in range(12)]))
+    assert kinds.count(",") < 5 and kinds.endswith("...")
+
+
+async def test_the_warning_for_an_unlisted_server_names_the_underlying_failure(caplog):
+    async with sdk_stub("matinee", {"a": lambda: "x"}) as ok:
+        await servers(TWO_SERVERS, ok).catalog()  # nothing stands in for "house": the connection is refused
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "house" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "ConnectError" in warnings[0] and "ExceptionGroup" not in warnings[0]
+    assert "no stub is standing in" not in caplog.text  # the kind only, never the text
