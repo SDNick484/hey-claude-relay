@@ -31,6 +31,7 @@ _HOSTNAME_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 # The relay's own secrets. A server's token_env may not name one, or it would be sent to that server.
 RESERVED_VARIABLES = ("ANTHROPIC_API_KEY", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "RELAY_PASSPHRASE_HASH")
 _LOOPBACK_URL = re.compile(r"^http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(/|$)")
+_SERVER_URL = re.compile(r"https?://[^\s/]+(/\S*)?")
 
 
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -95,7 +96,10 @@ class ServerConfig(_Model):
     # Lower-case letters, digits and hyphens: the name becomes the prefix of every tool name
     # Claude sees ("matinee__search_collection"), so it must be safe there and must not hold "__".
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
-    url: str
+    # Where the server is. Give it here, or name the environment variable that holds it with url_env
+    # when the address is itself a secret (a webhook whose path is the only credential). One, not both.
+    url: str | None = None
+    url_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
     # cf-service-token: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET from the environment, for a
     # server behind Cloudflare Access. bearer: the token in the variable named by token_env, for a
     # server with its own. none: no credentials.
@@ -150,10 +154,18 @@ class ServerConfig(_Model):
 
     @field_validator("url")
     @classmethod
-    def _http_url(cls, value: str) -> str:
-        if not re.fullmatch(r"https?://[^\s/]+(/\S*)?", value):
+    def _http_url(cls, value: str | None) -> str | None:
+        if value is not None and not _SERVER_URL.fullmatch(value):
             raise ValueError("must be an http:// or https:// address")
         return value
+
+    @model_validator(mode="after")
+    def _url_or_url_env(self) -> ServerConfig:
+        if (self.url is None) == (self.url_env is None):
+            raise ValueError("set exactly one of url and url_env (the name of the variable that holds the address)")
+        if self.url_env in RESERVED_VARIABLES:
+            raise ValueError("url_env names one of the relay's own secrets, which would be read as an address")
+        return self
 
     @model_validator(mode="after")
     def _token_env_goes_with_bearer(self) -> ServerConfig:
@@ -166,7 +178,11 @@ class ServerConfig(_Model):
     @model_validator(mode="after")
     def _service_token_goes_over_https(self) -> ServerConfig:
         # The Access service token opens everything behind Access; it is not sent in the clear.
-        if self.auth == "cf-service-token" and not (self.url.startswith("https://") or _LOOPBACK_URL.match(self.url)):
+        if (
+            self.auth == "cf-service-token"
+            and self.url is not None
+            and not (self.url.startswith("https://") or _LOOPBACK_URL.match(self.url))
+        ):
             raise ValueError('auth = "cf-service-token" needs an https:// url')
         return self
 
@@ -459,6 +475,7 @@ class Secrets:
     cf_client_secret: str | None = field(default=None, repr=False)
     passphrase_hash: str | None = field(default=None, repr=False)
     bearer: Mapping[str, str] = field(default_factory=dict, repr=False)
+    urls: Mapping[str, str] = field(default_factory=dict, repr=False)  # a server's url_env -> the address
 
 
 def _env(env: Mapping[str, str], name: str) -> str | None:
@@ -511,7 +528,28 @@ def load_config(path: Path, env: Mapping[str, str]) -> tuple[RelayConfig, Secret
             )
         check_passphrase_hash(passphrase_hash)
     bearer: dict[str, str] = {}
+    urls: dict[str, str] = {}
     for server in cfg.server:
+        if server.url_env is not None:
+            # The address may be a secret: say which variable is wrong, never what it holds.
+            address = _env(env, server.url_env)
+            if address is None:
+                raise ConfigError(
+                    f"{path}: server {server.name!r} has url_env = {server.url_env!r}, which needs "
+                    f"{server.url_env} in the environment."
+                )
+            if not _SERVER_URL.fullmatch(address):
+                raise ConfigError(
+                    f"{path}: server {server.name!r}: {server.url_env} must hold an http:// or https:// address."
+                )
+            if server.auth == "cf-service-token" and not (
+                address.startswith("https://") or _LOOPBACK_URL.match(address)
+            ):
+                raise ConfigError(
+                    f'{path}: server {server.name!r}: auth = "cf-service-token" needs {server.url_env} to hold an '
+                    "https:// address."
+                )
+            urls[server.url_env] = address
         if server.auth == "cf-service-token":
             missing = [name for name in ("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET") if not _env(env, name)]
             if missing:
@@ -533,6 +571,7 @@ def load_config(path: Path, env: Mapping[str, str]) -> tuple[RelayConfig, Secret
         cf_client_secret=_env(env, "CF_ACCESS_CLIENT_SECRET"),
         passphrase_hash=passphrase_hash,
         bearer=bearer,
+        urls=urls,
     )
     return cfg, secrets
 

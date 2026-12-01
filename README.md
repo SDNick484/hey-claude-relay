@@ -118,6 +118,7 @@ never written to a file in this repository. `relay.example.toml` documents every
 | `ANTHROPIC_API_KEY` | the key turns are billed to |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | the relay's own Access service token, sent to servers with `auth = "cf-service-token"` |
 | the name in a server's `token_env` | that server's bearer token, for `auth = "bearer"` |
+| the name in a server's `url_env` | that server's address, when the address is itself a secret (a webhook URL) |
 | `RELAY_PASSPHRASE_HASH` | the line printed by `hey-claude-relay hash-passphrase`; needed when a gate requires a passphrase |
 
 ## How a turn runs
@@ -239,6 +240,7 @@ has every key with comments.
 | `[[profile]]` `servers`, `tools`, `allow_services` | all, all, none | what the profile keeps of the server sections: server names, `"server.tool"` globs, service globs; they can only narrow |
 | `[[profile]]` `prompt_file` | the relay's | voice instructions for this profile, a path beside `relay.toml` |
 | `[[server]]` `name`, `url`, `auth` | required | an MCP server; `auth` is `cf-service-token`, `bearer` or `none` |
+| `[[server]]` `url_env` | none | instead of `url`: the environment variable holding the server's address, for an address that is a secret; set one of `url` and `url_env`, not both |
 | `[[server]]` `token_env` | none | with `auth = "bearer"`: the environment variable holding that server's token |
 | `[[server]]` `tools`, `deny` | all, none | allow-list and deny-list of tool names (globs) |
 | `[[server]]` `timeout_seconds` | `20` | the longest one tool call on that server may take |
@@ -248,7 +250,7 @@ has every key with comments.
 | `[gates]` `hold_seconds`, `max_misses`, `lockout_minutes` | `30`, `3`, `15` | timing for gated actions |
 
 Environment (never in a file in git): `ANTHROPIC_API_KEY`, `CF_ACCESS_CLIENT_ID`,
-`CF_ACCESS_CLIENT_SECRET`, `RELAY_PASSPHRASE_HASH`, and each server's `token_env` variable. Also
+`CF_ACCESS_CLIENT_SECRET`, `RELAY_PASSPHRASE_HASH`, and each server's `token_env` and `url_env` variables. Also
 `RELAY_CONFIG`, `RELAY_BIND`, `RELAY_PORT` (where to find the config and where to listen; the
 image sets the first and passes `--bind 0.0.0.0 --port 8787`, which win over the other two) and `RELAY_LOG_LEVEL` (`info`, or `debug` to log what was said and answered).
 
@@ -354,6 +356,17 @@ containing `$`, `#` or a quote needs care, because Compose treats those speciall
    ```sh
    COOKBOOKS_MCP_TOKEN=<that server's token>
    ```
+
+   A server whose address is itself a secret, such as a Home Assistant MCP webhook
+   (`https://ha.example.com/api/webhook/mcp_<id>`), takes `url_env = "HA_MCP_URL"` in its
+   `[[server]]` instead of `url`, and the address goes in `.env` the same way:
+
+   ```sh
+   HA_MCP_URL=<that server's full address>
+   ```
+
+   `check-config` names the variable if it is missing or is not an `http://` or `https://`
+   address, and never prints its value. `auth = "cf-service-token"` still needs `https://`.
 6. **An Anthropic API key.** Turns are billed to it. In `.env`:
 
    ```sh

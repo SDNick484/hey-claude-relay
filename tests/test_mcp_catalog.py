@@ -2,7 +2,7 @@ import logging
 
 from conftest import COOKBOOKS_BEARER, COOKBOOKS_NONE, MATINEE, TWO_SERVERS, FakeClock, load_toml, servers
 from hey_claude_relay.config import ProfileConfig, Secrets
-from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers
+from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers, server_url
 from hey_claude_relay.profiles import EVERYTHING
 from stubs import legacy_stub, sdk_stub
 
@@ -229,3 +229,35 @@ def test_narrowed_catalog_keeps_only_the_profiles_unavailable_servers():
     assert CATALOG.narrowed(ProfileConfig(name="shared", servers=("house",))).unavailable == ()
     assert CATALOG.narrowed(ProfileConfig(name="food", servers=("cookbooks",))) == Catalog((), ("cookbooks",))
     assert CATALOG.narrowed(ProfileConfig(name="none", servers=())) == Catalog((), ())
+
+
+COOKBOOKS_URL_ENV = """
+[[server]]
+name = "cookbooks"
+url_env = "COOKBOOKS_MCP_URL"
+auth = "none"
+"""
+
+
+async def test_a_server_whose_address_is_in_the_environment_is_reached_there():
+    stub = legacy_stub("cookbooks", {"search_recipes": lambda a: {"hits": []}})
+    env = {"COOKBOOKS_MCP_URL": "http://127.0.0.1:9002/mcp"}
+    cat = await servers(COOKBOOKS_URL_ENV, stub, env=env).catalog()
+    assert cat.specs[0].label == "cookbooks.search_recipes" and cat.unavailable == ()
+
+
+async def test_the_address_from_the_environment_is_the_one_used():
+    # The stub only answers on /mcp, so a different path in the variable must make the server unreachable.
+    stub = legacy_stub("cookbooks", {"search_recipes": lambda a: {"hits": []}})
+    env = {"COOKBOOKS_MCP_URL": "http://127.0.0.1:9002/elsewhere"}
+    cat = await servers(COOKBOOKS_URL_ENV, stub, env=env).catalog()
+    assert cat.specs == () and cat.unavailable == ("cookbooks",)
+
+
+def test_server_url_is_the_configured_address_or_the_one_in_the_environment():
+    cfg, secrets = load_toml(
+        MATINEE + COOKBOOKS_URL_ENV, {"COOKBOOKS_MCP_URL": "https://ha.example.com/api/webhook/mcp_not-a-real-id"}
+    )
+    by_name = {s.name: s for s in cfg.server}
+    assert server_url(by_name["matinee"], secrets) == "http://127.0.0.1:9001/mcp"
+    assert server_url(by_name["cookbooks"], secrets) == "https://ha.example.com/api/webhook/mcp_not-a-real-id"

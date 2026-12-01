@@ -49,7 +49,7 @@ class RedactSecrets(logging.Filter):
 def secret_values(secrets: Secrets) -> list[str]:
     """Every secret value that is set, for the filter."""
     named = (secrets.anthropic_api_key, secrets.cf_client_id, secrets.cf_client_secret, secrets.passphrase_hash)
-    return [v for v in (*named, *secrets.bearer.values()) if v]
+    return [v for v in (*named, *secrets.bearer.values(), *secrets.urls.values()) if v]
 
 
 def configure_logging(level: str, secrets: Secrets) -> None:
