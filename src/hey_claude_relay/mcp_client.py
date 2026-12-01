@@ -46,6 +46,31 @@ NOTHING = "(the tool returned nothing)"
 TransportFor = Callable[[ServerConfig], httpx2.AsyncBaseTransport | None]
 
 
+MAX_FAILURE_KINDS = 4
+
+
+def failure_kinds(exc: BaseException) -> str:
+    """What went wrong, as exception type names only, for a log line.
+
+    A task group wraps whatever failed inside it in an ``ExceptionGroup``, which names nothing
+    useful, so this looks through groups to the exceptions inside and lists each kind once, in the
+    order met. The text of an exception can quote a URL or a response body, so it is never used.
+    """
+    kinds: list[str] = []
+
+    def walk(error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for inner in error.exceptions:
+                walk(inner)
+        elif (name := type(error).__name__) not in kinds:
+            kinds.append(name)
+
+    walk(exc)
+    if len(kinds) > MAX_FAILURE_KINDS:
+        return ", ".join(kinds[:MAX_FAILURE_KINDS]) + ", ..."
+    return ", ".join(kinds)
+
+
 def server_url(server: ServerConfig, secrets: Secrets) -> str:
     """Where a server is: its ``url``, or the address in the variable its ``url_env`` names."""
     if server.url is not None:
@@ -197,8 +222,8 @@ class McpServers:
                         if not cursor:
                             break
         except Exception as exc:
-            # The kind of failure only: its text can quote a URL or a response body.
-            log.warning("MCP server %s could not be asked for its tools (%s)", server.name, type(exc).__name__)
+            # The kinds of failure only: their text can quote a URL or a response body.
+            log.warning("MCP server %s could not be asked for its tools (%s)", server.name, failure_kinds(exc))
             self._listed[server.name] = (self._clock() + FAILED_TTL_SECONDS, None)
             return
         self._listed[server.name] = (self._clock() + self._ttl, self._specs(server, tools))
@@ -306,7 +331,7 @@ class _Link:
                             answer.done.set()
         except Exception as exc:
             # The kind of failure only: its text can quote a URL or a response body.
-            log.warning("MCP server %s could not be reached (%s)", self._server.name, type(exc).__name__)
+            log.warning("MCP server %s could not be reached (%s)", self._server.name, failure_kinds(exc))
         finally:
             # Whatever ended the connection, nobody may be left waiting on it.
             self.open = False
