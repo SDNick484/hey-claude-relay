@@ -4,7 +4,7 @@ import httpx2
 
 from conftest import COOKBOOKS_BEARER, COOKBOOKS_NONE, MATINEE, TWO_SERVERS, FakeClock, load_toml, servers
 from hey_claude_relay.config import ProfileConfig, Secrets
-from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers, failure_kinds, server_url
+from hey_claude_relay.mcp_client import Catalog, ToolSpec, auth_headers, failure_kinds, server_url, status_recorder
 from hey_claude_relay.profiles import EVERYTHING
 from stubs import legacy_stub, sdk_stub
 
@@ -294,3 +294,25 @@ async def test_the_warning_for_an_unlisted_server_names_the_underlying_failure(c
     assert len(warnings) == 1
     assert "ConnectError" in warnings[0] and "ExceptionGroup" not in warnings[0]
     assert "no stub is standing in" not in caplog.text  # the kind only, never the text
+
+
+async def test_status_recorder_keeps_the_last_failed_mcp_request_and_ignores_the_rest():
+    seen: dict[str, int] = {}
+    record = status_recorder(seen, "house")
+    post = httpx2.Request("POST", "https://mcp.example.com/mcp")
+    stream = httpx2.Request("GET", "https://mcp.example.com/mcp")
+    await record(httpx2.Response(403, request=post))
+    assert seen == {"house": 403}
+    await record(httpx2.Response(405, request=stream))  # the optional GET stream, which many servers refuse
+    assert seen == {"house": 403}
+    await record(httpx2.Response(200, request=post))  # the server is answering now
+    assert seen == {}
+
+
+async def test_the_warning_for_an_unlisted_server_gives_the_http_status(caplog):
+    async with sdk_stub("matinee", {"a": lambda: "x"}) as ok, sdk_stub("house", {"b": lambda: "x"}) as down:
+        down.fail = True  # answers the way Access answers a caller it does not admit: a 302
+        await servers(TWO_SERVERS, ok, down).catalog()
+    relay = [r.getMessage() for r in caplog.records if r.name == "hey_claude_relay.mcp_client" and "house" in r.message]
+    assert len(relay) == 1 and "HTTP 302" in relay[0]
+    assert "cloudflareaccess" not in relay[0]  # the status, never the location or the body

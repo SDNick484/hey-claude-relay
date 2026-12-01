@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -69,6 +69,25 @@ def failure_kinds(exc: BaseException) -> str:
     if len(kinds) > MAX_FAILURE_KINDS:
         return ", ".join(kinds[:MAX_FAILURE_KINDS]) + ", ..."
     return ", ".join(kinds)
+
+
+def status_recorder(seen: dict[str, int], name: str) -> Callable[[httpx2.Response], Coroutine[Any, Any, None]]:
+    """An HTTP response hook that remembers, in ``seen[name]``, the status of a server's last failed request.
+
+    The MCP library folds a 4xx or 5xx into a generic error that no longer says which, so the
+    status is taken here, from the response itself. Only the MCP requests (POST) count: many servers
+    answer the optional GET stream with 405 as a matter of course. An answer below 300 clears it.
+    """
+
+    async def record(response: httpx2.Response) -> None:
+        if response.request.method != "POST":
+            return
+        if response.status_code >= 300:
+            seen[name] = response.status_code
+        else:
+            seen.pop(name, None)
+
+    return record
 
 
 def server_url(server: ServerConfig, secrets: Secrets) -> str:
@@ -160,6 +179,7 @@ class McpServers:
         self._ttl = ttl_seconds
         self._clock = clock
         self._transport_for = transport_for
+        self._failed_status: dict[str, int] = {}  # server name -> status of its last failed MCP request
         self._max_description = max_description_chars
         # name -> (fresh until, the server's tools, or None when it could not be reached)
         self._listed: dict[str, tuple[float, tuple[ToolSpec, ...] | None]] = {}
@@ -180,9 +200,16 @@ class McpServers:
             # Access answers a caller it does not admit with a redirect to its login page.
             # Following it would turn "not admitted" into a page of HTML.
             follow_redirects=False,
+            event_hooks={"response": [status_recorder(self._failed_status, server.name)]},
         )
         async with http, Client(streamable_http_client(server_url(server, self._secrets), http_client=http)) as client:
             yield client
+
+    def failure(self, server: str, exc: BaseException) -> str:
+        """How a server failed, for a log line: the exception kinds, and the HTTP status if there was one."""
+        kinds = failure_kinds(exc)
+        status = self._failed_status.get(server)
+        return kinds if status is None else f"{kinds}, HTTP {status}"
 
     async def catalog(self) -> Catalog:
         """The current tools. Each server's list is asked for again once it is older than the TTL."""
@@ -223,7 +250,9 @@ class McpServers:
                             break
         except Exception as exc:
             # The kinds of failure only: their text can quote a URL or a response body.
-            log.warning("MCP server %s could not be asked for its tools (%s)", server.name, failure_kinds(exc))
+            log.warning(
+                "MCP server %s could not be asked for its tools (%s)", server.name, self.failure(server.name, exc)
+            )
             self._listed[server.name] = (self._clock() + FAILED_TTL_SECONDS, None)
             return
         self._listed[server.name] = (self._clock() + self._ttl, self._specs(server, tools))
@@ -331,7 +360,11 @@ class _Link:
                             answer.done.set()
         except Exception as exc:
             # The kind of failure only: its text can quote a URL or a response body.
-            log.warning("MCP server %s could not be reached (%s)", self._server.name, failure_kinds(exc))
+            log.warning(
+                "MCP server %s could not be reached (%s)",
+                self._server.name,
+                self._servers.failure(self._server.name, exc),
+            )
         finally:
             # Whatever ended the connection, nobody may be left waiting on it.
             self.open = False
