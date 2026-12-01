@@ -46,6 +46,14 @@ NOTHING = "(the tool returned nothing)"
 TransportFor = Callable[[ServerConfig], httpx2.AsyncBaseTransport | None]
 
 
+def server_url(server: ServerConfig, secrets: Secrets) -> str:
+    """Where a server is: its ``url``, or the address in the variable its ``url_env`` names."""
+    if server.url is not None:
+        return server.url
+    assert server.url_env is not None  # config loading guarantees one of the two
+    return secrets.urls[server.url_env]
+
+
 def auth_headers(server: ServerConfig, secrets: Secrets) -> dict[str, str]:
     """The credentials a server's ``auth`` mode asks for, as request headers."""
     if server.auth == "cf-service-token":
@@ -148,7 +156,7 @@ class McpServers:
             # Following it would turn "not admitted" into a page of HTML.
             follow_redirects=False,
         )
-        async with http, Client(streamable_http_client(server.url, http_client=http)) as client:
+        async with http, Client(streamable_http_client(server_url(server, self._secrets), http_client=http)) as client:
             yield client
 
     async def catalog(self) -> Catalog:

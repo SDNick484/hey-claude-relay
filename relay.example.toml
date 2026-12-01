@@ -79,6 +79,10 @@ allow_services = ["light.*", "fan.*", "media_player.*"]
 #   auth = "bearer"             the server has its own token; token_env names the variable
 #   auth = "none"               no credentials
 #
+#   url_env = "NAME"            instead of url: the environment variable that holds the address, for
+#                               an address that is itself a secret (a webhook URL whose path is the
+#                               only credential). Set one of url and url_env, not both.
+#
 #   tools = [...]               allow-list of tool names (globs); leave out to allow all
 #   deny  = [...]               tool names never offered (globs)
 

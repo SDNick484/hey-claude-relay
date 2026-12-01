@@ -201,3 +201,53 @@ def test_the_access_service_token_is_only_sent_over_https(tmp_path):
         load(tmp_path, plain, CF)
     load(tmp_path, plain.replace("http://mcp.example.com", "http://127.0.0.1:9001"), CF)  # this machine is fine
     load(tmp_path, plain.replace("http://", "https://"), CF)
+
+
+# A server's url may come from the environment (url_env), for an address that is itself a secret,
+# such as a webhook whose path is the only credential.
+URL_ENV = '[[server]]\nname = "cookbooks"\nurl_env = "COOKBOOKS_MCP_URL"\nauth = "none"\n'
+WEBHOOK = "https://ha.example.com/api/webhook/mcp_not-a-real-id"
+
+
+def test_url_env_reads_the_address_from_the_environment(tmp_path):
+    cfg, secrets = load(tmp_path, URL_ENV, {"COOKBOOKS_MCP_URL": WEBHOOK})
+    assert cfg.server[0].url is None and cfg.server[0].url_env == "COOKBOOKS_MCP_URL"
+    assert secrets.urls == {"COOKBOOKS_MCP_URL": WEBHOOK}
+    assert WEBHOOK not in repr(secrets) and WEBHOOK not in repr(cfg)
+
+
+def test_a_server_needs_a_url_or_a_url_env(tmp_path):
+    with pytest.raises(ConfigError, match="url_env"):
+        load(tmp_path, '[[server]]\nname = "cookbooks"\nauth = "none"\n')
+
+
+def test_a_server_cannot_have_both_a_url_and_a_url_env(tmp_path):
+    with pytest.raises(ConfigError, match="url_env"):
+        load(tmp_path, URL_ENV + 'url = "https://mcp.example.com/mcp"\n', {"COOKBOOKS_MCP_URL": WEBHOOK})
+
+
+def test_the_variable_named_by_url_env_must_be_set(tmp_path):
+    with pytest.raises(ConfigError, match="COOKBOOKS_MCP_URL"):
+        load(tmp_path, URL_ENV)
+
+
+def test_a_bad_address_in_the_environment_names_the_variable_and_not_the_value(tmp_path):
+    with pytest.raises(ConfigError, match="COOKBOOKS_MCP_URL") as err:
+        load(tmp_path, URL_ENV, {"COOKBOOKS_MCP_URL": "not-an-address-secret-xyz"})
+    assert "not-an-address-secret-xyz" not in str(err.value)
+
+
+def test_the_access_service_token_is_not_sent_over_http_to_an_address_from_the_environment(tmp_path):
+    toml = URL_ENV.replace('"none"', '"cf-service-token"')
+    with pytest.raises(ConfigError, match="https") as err:
+        load(tmp_path, toml, {**CF, "COOKBOOKS_MCP_URL": "http://ha.example.com/api/webhook/secret-path-xyz"})
+    assert "secret-path-xyz" not in str(err.value)
+    load(tmp_path, toml, {**CF, "COOKBOOKS_MCP_URL": WEBHOOK})
+    load(tmp_path, toml, {**CF, "COOKBOOKS_MCP_URL": "http://127.0.0.1:9001/mcp"})  # this machine is fine
+
+
+@pytest.mark.parametrize("name", RESERVED)
+def test_url_env_cannot_name_one_of_the_relays_own_secrets(tmp_path, name):
+    # Otherwise that secret would be read as an address and could end up in an error or a log.
+    with pytest.raises(ConfigError, match="url_env"):
+        load(tmp_path, URL_ENV.replace("COOKBOOKS_MCP_URL", name), {name: WEBHOOK})

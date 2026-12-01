@@ -70,3 +70,9 @@ def test_debug_applies_to_the_relay_only(restore_logging):
 def test_an_unknown_level_falls_back_to_info(restore_logging):
     configure_logging("chatty", Secrets())
     assert logging.getLogger("hey_claude_relay").level == logging.INFO
+
+
+def test_secret_values_include_an_address_read_from_the_environment():
+    address = "https://ha.example.com/api/webhook/mcp_not-a-real-id"
+    secrets = Secrets(anthropic_api_key="sk-ant-1", urls={"HA_MCP_URL": address})
+    assert sorted(secret_values(secrets)) == sorted([address, "sk-ant-1"])
