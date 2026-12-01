@@ -198,3 +198,12 @@ async def test_the_warning_for_a_lost_link_names_the_underlying_failure(caplog):
             await s.call("house", "a", {}, timeout=5)
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "house" in r.getMessage()]
     assert warnings and all("ExceptionGroup" not in w for w in warnings)
+
+
+async def test_the_warning_for_a_lost_link_gives_the_http_status(caplog):
+    async with sdk_stub("house", {"a": lambda: "x"}) as stub:
+        stub.fail = True
+        async with servers(HOUSE, stub).session() as s:
+            await s.call("house", "a", {}, timeout=5)
+    relay = [r.getMessage() for r in caplog.records if r.name == "hey_claude_relay.mcp_client" and "house" in r.message]
+    assert relay and all("HTTP 302" in w for w in relay)
