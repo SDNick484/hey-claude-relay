@@ -410,6 +410,12 @@ containing `$`, `#` or a quote needs care, because Compose treats those speciall
    sh scripts/smoke.sh
    ```
 
+   Type these lines one at a time, not pasted as one block: each `read` takes the next line you
+   type, so a pasted block feeds it the next command instead. `read` only sets a shell variable;
+   the `export` line is what lets `smoke.sh` see it, so do not skip it (after an `unset`, it is
+   needed again). `env | grep -c '^CF_ACCESS_CLIENT_'` printing `2` confirms both are exported.
+   Without them the script sends no credentials, and every request gets Access's `302`.
+
    It prints one `ok` line per check and sends two real turns to Claude.
 
 To update: `git pull`, then on Alpine build the installer again and run it on the host; with
@@ -428,8 +434,11 @@ Assistant's integration settings and nowhere else; never into a file in this rep
 
 1. **A service token for Home Assistant.** In Cloudflare Zero Trust, create a new service token
    (say "relay home-assistant") and add it to the relay's Access application policy, the one with
-   action *Service Auth* from step 1 of "Deploying". Keep the Client Secret in your password
-   manager until step 6.
+   action *Service Auth* from step 1 of "Deploying". In the policy, add the token to the
+   Service Token selector under **Include**, next to the phone's. Do not use "Any Access Service
+   Token", which would admit every token in the account, the relay's own included, and do not
+   put it under **Require**, which needs every selector to match. Keep the Client Secret in your
+   password manager until step 6.
 2. **Its caller and the profiles.** `vim relay.toml` on the host
    (`/etc/hey-claude-relay/relay.toml` on Alpine) and copy the `[[caller]]` and
    `[[profile]]` tables from `relay.example.toml`:
@@ -456,8 +465,14 @@ Assistant's integration settings and nowhere else; never into a file in this rep
    ```
 
    Both print `All checks passed.` Then, as a check that the token cannot claim more,
-   `sh scripts/smoke.sh --profile personal` must fail with `HTTP 403`. Close that shell
-   afterwards.
+   `sh scripts/smoke.sh --profile personal` must fail with `HTTP 403` and the relay's JSON
+   `unauthorized`. Close that shell afterwards.
+
+   Type the lines one at a time and keep the `export` (see step 9 of "Deploying"). If every run
+   fails with `HTTP 302` already at `/healthz`, Access never accepted the credentials, and the
+   relay did not see the request. Check that `env | grep -c '^CF_ACCESS_CLIENT_'` prints `2`,
+   then look at the token's **Last Seen** under Service credentials in Zero Trust: "Not Seen
+   Yet" means no request has carried a valid pair, whatever the policy says.
 6. **Hand the token to Home Assistant.** Its Client ID and Client Secret go into the
    `hey-claude-ha` integration's setup, with the relay's URL, and nowhere else.
 
