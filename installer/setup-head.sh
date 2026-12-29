@@ -8,6 +8,10 @@
 #
 # Alpine's own Python may be older than the relay needs, so uv (the version the Docker image uses)
 # installs Python 3.13 and the exact dependency tree in uv.lock. That step needs PyPI and GitHub.
+#
+# On a host that ha-deploy's release mode has adopted ($APP_DIR/current exists) the app, its init script
+# and the running service belong to ha-deploy: a run here only refreshes the hey-claude-relay command,
+# adds missing settings and sets up log rotation.
 set -eu
 APP_DIR=/opt/hey-claude-relay
 RUNTIME_DIR=/opt/hey-claude-relay-runtime   # uv, the Python it installs, and its cache: kept across upgrades
@@ -31,6 +35,9 @@ if [ "${1:-}" = "--uninstall" ]; then
   echo "Removed the relay, its service and its Python. Kept: $CONF_DIR, $CONF and $LOG."
   exit 0
 fi
+
+ADOPTED=0
+[ ! -L "$APP_DIR/current" ] || ADOPTED=1
 
 # The value a setting has once the file is read as the service reads it (last line wins, quotes
 # removed). Only for settings that are not secret.
@@ -57,31 +64,8 @@ echo "==> Unpacking the relay"
 TMP=$(mktemp -d /tmp/hey-claude-relay.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
-COMMIT=$(cat "$TMP/hey-claude-relay/COMMIT")
+COMMIT=$(sed -n 1p "$TMP/hey-claude-relay/COMMIT")
 UV_VERSION=$(cat "$TMP/hey-claude-relay/UV_VERSION")
-
-echo "==> Installing uv $UV_VERSION"
-mkdir -p "$RUNTIME_DIR"
-UV="$RUNTIME_DIR/uv/bin/uv"
-if [ "$("$UV" --version 2>/dev/null | awk '{print $2}')" != "$UV_VERSION" ]; then
-  rm -rf "$RUNTIME_DIR/uv"
-  python3 -m venv "$RUNTIME_DIR/uv"
-  "$RUNTIME_DIR/uv/bin/pip" install --no-cache-dir --disable-pip-version-check -q "uv==$UV_VERSION"
-fi
-export UV_PYTHON_INSTALL_DIR="$RUNTIME_DIR/python" UV_CACHE_DIR="$RUNTIME_DIR/cache"
-export UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_NO_PROGRESS=1
-
-# From here the running relay is stopped. If the new one cannot be set up, the old one goes back.
-if [ "$WAS_RUNNING" = 1 ]; then rc-service "$SVC" stop >/dev/null 2>&1 || true; fi
-if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
-  echo "Port $PORT is already in use by something else. Re-run with RELAY_PORT=<free port>."
-  if [ "$WAS_RUNNING" = 1 ]; then rc-service "$SVC" start >/dev/null 2>&1 || true; fi
-  exit 1
-fi
-rm -rf "$APP_DIR.old"
-if [ -d "$APP_DIR" ]; then mv "$APP_DIR" "$APP_DIR.old"; fi
-mv "$TMP/hey-claude-relay" "$APP_DIR"
-chown -R root:root "$APP_DIR"
 
 rollback() {
   echo "    Could not install the relay's Python or dependencies (see above)."
@@ -94,20 +78,53 @@ rollback() {
   exit 1
 }
 
-echo "==> Installing Python $PYTHON_VERSION and the dependencies in uv.lock"
-"$UV" sync --project "$APP_DIR" --locked --no-dev --no-editable --python "$PYTHON_VERSION" --quiet || rollback
-"$APP_DIR/.venv/bin/python" -c 'import hey_claude_relay' || rollback
-rm -rf "$APP_DIR.old"
-chmod -R a+rX "$RUNTIME_DIR/python"   # the service user runs this Python
+install_app() {
+  echo "==> Installing uv $UV_VERSION"
+  mkdir -p "$RUNTIME_DIR"
+  UV="$RUNTIME_DIR/uv/bin/uv"
+  if [ "$("$UV" --version 2>/dev/null | awk '{print $2}')" != "$UV_VERSION" ]; then
+    rm -rf "$RUNTIME_DIR/uv"
+    python3 -m venv "$RUNTIME_DIR/uv"
+    "$RUNTIME_DIR/uv/bin/pip" install --no-cache-dir --disable-pip-version-check -q "uv==$UV_VERSION"
+  fi
+  export UV_PYTHON_INSTALL_DIR="$RUNTIME_DIR/python" UV_CACHE_DIR="$RUNTIME_DIR/cache"
+  export UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_NO_PROGRESS=1
 
-install -m 755 "$APP_DIR/installer/hey-claude-relay.initd" "/etc/init.d/$SVC"
-install -m 755 "$APP_DIR/installer/hey-claude-relay.wrapper" /usr/local/bin/hey-claude-relay
+  # From here the running relay is stopped. If the new one cannot be set up, the old one goes back.
+  if [ "$WAS_RUNNING" = 1 ]; then rc-service "$SVC" stop >/dev/null 2>&1 || true; fi
+  if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
+    echo "Port $PORT is already in use by something else. Re-run with RELAY_PORT=<free port>."
+    if [ "$WAS_RUNNING" = 1 ]; then rc-service "$SVC" start >/dev/null 2>&1 || true; fi
+    exit 1
+  fi
+  rm -rf "$APP_DIR.old"
+  if [ -d "$APP_DIR" ]; then mv "$APP_DIR" "$APP_DIR.old"; fi
+  mv "$TMP/hey-claude-relay" "$APP_DIR"
+  chown -R root:root "$APP_DIR"
+
+  echo "==> Installing Python $PYTHON_VERSION and the dependencies in uv.lock"
+  "$UV" sync --project "$APP_DIR" --locked --no-dev --no-editable --python "$PYTHON_VERSION" --quiet || rollback
+  "$APP_DIR/.venv/bin/python" -c 'import hey_claude_relay' || rollback
+  rm -rf "$APP_DIR.old"
+  chmod -R a+rX "$RUNTIME_DIR/python"   # the service user runs this Python
+
+  install -m 755 "$APP_DIR/deploy/hey-claude-relay.initd" "/etc/init.d/$SVC"
+}
+
+if [ "$ADOPTED" = 1 ]; then
+  SRC="$TMP/hey-claude-relay"
+  echo "==> $APP_DIR/current exists: ha-deploy deploys this host, so the app and its service stay as they are"
+else
+  SRC="$APP_DIR"
+  install_app
+fi
+install -m 755 "$SRC/deploy/hey-claude-relay.wrapper" /usr/local/bin/hey-claude-relay
 
 # ---------------------------------------------------------------- config
 echo "==> Configuration"
 mkdir -p "$CONF_DIR"
 NEW_TOML=0
-[ -f "$CONF_DIR/relay.toml" ] || { cp "$APP_DIR/relay.example.toml" "$CONF_DIR/relay.toml"; NEW_TOML=1; }
+[ -f "$CONF_DIR/relay.toml" ] || { cp "$SRC/relay.example.toml" "$CONF_DIR/relay.toml"; NEW_TOML=1; }
 # The service user reads relay.toml (and a prompt file beside it), never writes it.
 chown -R "root:$SVC_USER" "$CONF_DIR"
 chmod -R u=rwX,g=rX,o= "$CONF_DIR"
@@ -178,9 +195,9 @@ PORT=$(conf_val RELAY_PORT); PORT=${PORT:-8787}
 HOST=$BIND; [ "$HOST" = 0.0.0.0 ] && HOST=127.0.0.1
 HEALTH="http://$HOST:$PORT/healthz"
 STATE=unconfigured
-echo "==> Checking the configuration"
+if [ "$ADOPTED" = 1 ]; then STATE=adopted; else echo "==> Checking the configuration"; fi
 # check-config names keys and variables, never their values, so its one line is safe to show.
-if CHECK=$(/usr/local/bin/hey-claude-relay check-config 2>&1); then
+if [ "$ADOPTED" = 0 ] && CHECK=$(/usr/local/bin/hey-claude-relay check-config 2>&1); then
   echo "==> Starting the relay"
   rc-service hey-claude-relay start || true
   STATE=failed
@@ -199,12 +216,15 @@ if CHECK=$(/usr/local/bin/hey-claude-relay check-config 2>&1); then
 fi
 
 echo
-echo "hey-claude-relay $COMMIT"
+[ "$ADOPTED" = 1 ] || echo "hey-claude-relay $COMMIT"
 [ -n "${ADDED:-}" ] && echo "New settings in $CONF:${ADDED}"
 case "$STATE" in
   up)
     echo "The relay is running: $HEALTH"
     echo "  $(wget -qO- "$HEALTH" 2>/dev/null || true)"
+    ;;
+  adopted)
+    echo "The relay on this host is deployed by ha-deploy; this run did not change or restart it."
     ;;
   failed)
     echo "The relay did not come up: see $LOG, fix, then rc-service $SVC restart"

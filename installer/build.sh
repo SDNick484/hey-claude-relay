@@ -10,17 +10,17 @@ DIST="${DIST:-dist}"
 STAGE=$(mktemp -d /tmp/hey-claude-relay-stage.XXXXXX 2>/dev/null || mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/hey-claude-relay"
-mkdir -p "$DIST" "$APP/scripts" "$APP/installer"
+mkdir -p "$DIST" "$APP/scripts" "$APP/deploy"
 cp -r pyproject.toml uv.lock LICENSE README.md relay.example.toml src "$APP/"
 cp scripts/smoke.sh "$APP/scripts/"
-cp installer/hey-claude-relay.initd installer/hey-claude-relay.wrapper "$APP/installer/"
+cp deploy/hey-claude-relay.initd deploy/hey-claude-relay.wrapper "$APP/deploy/"
 find "$APP" \( -name __pycache__ -o -name '*.egg-info' \) -exec rm -rf {} \; 2>/dev/null || true
 find "$APP" -name '*.pyc' -exec rm -f {} \; 2>/dev/null || true
 
-# The commit /healthz reports, and the uv the image is built with (one pin, in the Dockerfile).
+# The commit /healthz reports, in ha-deploy's format (the commit, then owner/name), and the uv the image is built with (one pin, in the Dockerfile).
 commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit-dirty"
-echo "$commit" > "$APP/COMMIT"
+printf '%s\n%s\n' "$commit" SDNick484/hey-claude-relay > "$APP/COMMIT"
 uv_version=$(sed -n 's|.*ghcr\.io/astral-sh/uv:\([0-9.]*\)@.*|\1|p' Dockerfile | head -n1)
 [ -n "$uv_version" ] || { echo "build.sh: no uv version found in Dockerfile" >&2; exit 1; }
 echo "$uv_version" > "$APP/UV_VERSION"

@@ -17,6 +17,8 @@ The design is `docs/superpowers/specs/2026-11-23-hey-claude-car-design.md`; the 
 - `docker build -t relay:dev .`: the image as deployed (Alpine, musl)
 - `./installer/build.sh`: `dist/setup-hey-claude-relay.sh`, the native Alpine installer;
   `sh installer/e2e.sh alpine:3.24` runs it in a container that boots OpenRC (needs Docker and the network)
+- `docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh`: a real ha-deploy adopt,
+  deploy and rollback of the commit that is checked out (needs the network and a plain clone, not a worktree)
 
 CI (`.github/workflows/ci.yml`) runs exactly these, plus a Docker build that starts the image
 with `relay.example.toml` and checks `/healthz`, and the installer end to end on two Alpine releases.
@@ -39,6 +41,11 @@ with `relay.example.toml` and checks `/healthz`, and the installer end to end on
   config, not in `src/`.
 - **Dependencies are few and pinned exactly** in `pyproject.toml`; `uv.lock` pins the tree.
   Run `uv lock` after changing a pin. Docker images and GitHub Actions are pinned by digest/SHA.
+- **Two native layouts, one init script.** The installer runs the relay from `/opt/hey-claude-relay/.venv`
+  on its own Python 3.13; ha-deploy runs `/opt/hey-claude-relay/current/venv` on Alpine's Python. The init
+  script and the wrapper in `deploy/` serve both, and the installer must leave an adopted host's app alone.
+  The names of the `release` and `alpine-install (3.24)` CI jobs are in the deploy host's registry
+  (README, "Continuous deployment"): renaming one stops deploys.
 - **Alpine and OpenRC.** The image is `python:3.13-alpine`; nothing may assume systemd. Editor
   instructions in docs use `vim`.
 - Tests first: write the failing test, watch it fail, then write the code.
@@ -76,10 +83,13 @@ with `relay.example.toml` and checks `/healthz`, and the installer end to end on
 - `src/hey_claude_relay/access.py`: Access assertion check and the auth middleware (a port of part of
   `mcp-server-shared`'s `remote.py`; the header comment names the upstream commit)
 - `src/hey_claude_relay/logsafe.py`: the log filter that masks secret values
+- `src/hey_claude_relay/release.py`: the commit `/healthz` reports, from the `COMMIT` file beside the venv
 - `src/hey_claude_relay/__main__.py`: `serve`, `check-config`
 - `src/hey_claude_relay/prompts/voice.md`: the default voice instructions, shipped in the package
 - `installer/`: the native Alpine install: `build.sh`, `setup-head.sh` (the installer before its
-  payload), the OpenRC script, the `hey-claude-relay` wrapper and `e2e.sh`. Plain POSIX sh;
-  `tests/test_installer.py` builds and reads it
+  payload) and `e2e.sh`. Plain POSIX sh; `tests/test_installer.py` builds and reads it
+- `deploy/`: the OpenRC script and the `hey-claude-relay` wrapper (both ways in use them), and ha-deploy's
+  release mode: `app.toml` (the manifest), `release/build.sh`, `release/rehearse.sh` (CI's `release` job).
+  `tests/test_manifest.py` checks them offline
 - `scripts/smoke.sh`: curl smoke test for a running relay (plain POSIX sh; `tests/test_smoke_script.py` runs it)
 - `relay.example.toml`, `compose.example.yaml`: the templates; they must stay loadable and generic

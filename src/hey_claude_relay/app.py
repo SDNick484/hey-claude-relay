@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 from collections import deque
@@ -35,11 +34,11 @@ from .gates import Lockouts, NearHome
 from .mcp_client import McpServers, TransportFor
 from .policy import Policy
 from .profiles import Caller, Roster
+from .release import commit_file, read_commit
 from .turn import TurnRunner
 
 log = logging.getLogger(__name__)
 
-_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _NOT_A_NAME_CHAR = re.compile(r"[^a-z0-9_-]")
 _NOT_AN_ID_CHAR = re.compile(r"[^A-Za-z0-9_-]")
 MAX_BODY_BYTES = 64 * 1024  # a turn is a sentence or two; anything near this size is not a turn
@@ -172,8 +171,8 @@ async def _turn(request: Request) -> Response:
 
 async def _healthz(request: Request) -> JSONResponse:
     body = {"status": "ok", "version": __version__}
-    commit = os.environ.get("RELAY_COMMIT", "")
-    if _COMMIT_RE.fullmatch(commit):  # set at image build; anything else is left out, never echoed
+    # Read on every request; anything but a full commit is left out, never echoed.
+    if (commit := read_commit(request.app.state.commit_file)) is not None:
         body["commit"] = commit
     return JSONResponse(body)
 
@@ -265,6 +264,7 @@ def create_app(
     )
     app.state.cfg = cfg
     app.state.clock = clock
+    app.state.commit_file = commit_file()
     app.state.conversations = conversations
     app.state.ledger = TurnLedger(ttl_seconds=TURN_ID_TTL_SECONDS, clock=clock)
     app.state.limiter = TurnLimiter(cfg.turns_per_minute, clock)

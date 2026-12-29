@@ -16,8 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "installer"
 HEAD = (INSTALLER / "setup-head.sh").read_text(encoding="utf-8")
-INITD = (INSTALLER / "hey-claude-relay.initd").read_text(encoding="utf-8")
-WRAPPER = (INSTALLER / "hey-claude-relay.wrapper").read_text(encoding="utf-8")
+DEPLOY = ROOT / "deploy"
+INITD = (DEPLOY / "hey-claude-relay.initd").read_text(encoding="utf-8")
+WRAPPER = (DEPLOY / "hey-claude-relay.wrapper").read_text(encoding="utf-8")
 MARKER = "__PAYLOAD_BELOW__"
 
 pytestmark = pytest.mark.skipif(shutil.which("base64") is None, reason="needs base64")
@@ -41,9 +42,18 @@ def payload(installer: Path) -> tarfile.TarFile:
     return tarfile.open(fileobj=BytesIO(b64decode(encoded)), mode="r:gz")
 
 
-@pytest.mark.parametrize("script", ["setup-head.sh", "build.sh", "hey-claude-relay.initd", "hey-claude-relay.wrapper"])
+@pytest.mark.parametrize(
+    "script",
+    [
+        INSTALLER / "setup-head.sh",
+        INSTALLER / "build.sh",
+        DEPLOY / "hey-claude-relay.initd",
+        DEPLOY / "hey-claude-relay.wrapper",
+    ],
+    ids=lambda path: path.name,
+)
 def test_each_script_is_valid_sh(script):
-    subprocess.run(["sh", "-n", str(INSTALLER / script)], check=True)
+    subprocess.run(["sh", "-n", str(script)], check=True)
 
 
 def test_the_built_installer_is_valid_sh_and_starts_with_the_header(built):
@@ -62,8 +72,8 @@ def test_the_payload_is_the_app_and_nothing_private(built):
         "src/hey_claude_relay/__main__.py",
         "src/hey_claude_relay/prompts/voice.md",
         "scripts/smoke.sh",
-        "installer/hey-claude-relay.initd",
-        "installer/hey-claude-relay.wrapper",
+        "deploy/hey-claude-relay.initd",
+        "deploy/hey-claude-relay.wrapper",
         "COMMIT",
         "UV_VERSION",
     ):
@@ -84,8 +94,10 @@ def test_the_payload_pins_the_same_uv_as_the_image(built):
 
 def test_the_payload_names_the_commit_it_was_built_from(built):
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    commit = payload(built).extractfile("hey-claude-relay/COMMIT").read().decode().strip()
+    # ha-deploy's format: the commit, a newline, owner/name, a newline
+    commit, repo, end = payload(built).extractfile("hey-claude-relay/COMMIT").read().decode().split("\n")
     assert commit.removesuffix("-dirty") == head
+    assert re.fullmatch(r"[\w-]+/hey-claude-relay", repo) and end == ""
 
 
 def test_the_installer_needs_root_and_alpine():
@@ -160,7 +172,6 @@ def test_uninstall_keeps_the_configuration():
 
 def test_the_init_script_runs_the_relay_unprivileged_under_supervision():
     for needle in (
-        'command="/opt/hey-claude-relay/.venv/bin/python"',
         'command_args="-m hey_claude_relay serve"',
         'command_user="relay:relay"',
         'supervisor="supervise-daemon"',
@@ -174,10 +185,61 @@ def test_the_init_script_passes_every_setting_in_the_conf_file():
     # A server's token_env names a variable the installer cannot know, so the whole file is exported.
     assert "set -a" in code(INITD) and "set +a" in code(INITD)
     assert '. "/etc/conf.d/${RC_SVCNAME}"' in INITD
-    assert "RELAY_COMMIT" in INITD
+    assert "RELAY_COMMIT" not in INITD  # the relay reads COMMIT itself; the variable is the Docker image's
 
 
-def test_the_wrapper_runs_the_installed_relay_with_its_settings():
-    lines = code(WRAPPER)
-    assert lines[-1] == 'exec /opt/hey-claude-relay/.venv/bin/python -m hey_claude_relay "$@"'
-    assert any("set -a" in line and ". /etc/conf.d/hey-claude-relay" in line for line in lines)
+def python_in(path: Path) -> Path:
+    """A stand-in for a venv's interpreter: says which one it is and what it was given."""
+    path.parent.mkdir(parents=True)
+    path.write_text('#!/bin/sh\necho "$0 $*"\n')
+    path.chmod(0o755)
+    return path
+
+
+def test_the_init_script_runs_the_current_release_when_there_is_one(tmp_path):
+    root = tmp_path / "opt"
+    (tmp_path / "conf").write_text("")
+    script = INITD.replace("/etc/conf.d/${RC_SVCNAME}", str(tmp_path / "conf"))
+    script = script.replace("/opt/hey-claude-relay", str(root)) + '\necho "$directory $command"\n'
+
+    def runs() -> str:
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True).stdout.strip()
+
+    plain = python_in(root / ".venv/bin/python")
+    assert runs() == f"{root} {plain}"
+    release = python_in(root / "current/venv/bin/python")
+    assert runs() == f"{root}/current {release}"
+
+
+def test_the_wrapper_runs_the_installed_relay_with_its_settings(tmp_path):
+    root = tmp_path / "opt"
+    (tmp_path / "conf").write_text("RELAY_CONFIG=/some/relay.toml\n")
+    script = WRAPPER.replace("/etc/conf.d/hey-claude-relay", str(tmp_path / "conf"))
+    script = script.replace("/opt/hey-claude-relay", str(root))
+    wrapper = tmp_path / "wrapper"
+    wrapper.write_text(script)
+
+    def runs() -> str:
+        out = subprocess.run(["sh", str(wrapper), "check-config"], capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+
+    plain = python_in(root / ".venv/bin/python")
+    plain.write_text(plain.read_text() + 'echo "$RELAY_CONFIG"\n')
+    assert runs() == f"{plain} -m hey_claude_relay check-config\n/some/relay.toml"
+    release = python_in(root / "current/venv/bin/python")
+    assert runs() == f"{release} -m hey_claude_relay check-config"
+
+
+def test_the_installer_leaves_a_host_ha_deploy_has_adopted_alone():
+    """Moving /opt/hey-claude-relay aside would take every release, and the running one, with it."""
+    lines = code(HEAD)
+    assert '[ ! -L "$APP_DIR/current" ] || ADOPTED=1' in lines
+    body = re.search(r"^install_app\(\) \{\n(.*?)^\}$", HEAD, re.M | re.S).group(1)
+    for step in ('mv "$APP_DIR" "$APP_DIR.old"', 'rc-service "$SVC" stop', '.initd" "/etc/init.d/$SVC"', '"$UV" sync'):
+        assert step in body, step
+        rest = HEAD.replace(body, "").split("exit 0\nfi", 1)[1]  # past --uninstall
+        assert step not in rest, step
+    call = lines.index("install_app")
+    assert lines[call - 2 : call] == ["else", 'SRC="$APP_DIR"']
+    start = next(line for line in lines if line.startswith("if ") and "check-config" in line)
+    assert '[ "$ADOPTED" = 0 ] &&' in start

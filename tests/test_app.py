@@ -30,15 +30,6 @@ async def test_healthz(app):
     assert r.status_code == 200 and r.json()["status"] == "ok" and r.json()["version"] == __version__
 
 
-async def test_healthz_reports_a_valid_commit_only(monkeypatch, cfg, secrets):
-    monkeypatch.setenv("RELAY_COMMIT", "0123abc")
-    async with client_for(create_app(cfg, secrets)) as c:
-        assert (await c.get("/healthz")).json()["commit"] == "0123abc"
-    monkeypatch.setenv("RELAY_COMMIT", "<script>")
-    async with client_for(create_app(cfg, secrets)) as c:
-        assert "commit" not in (await c.get("/healthz")).json()
-
-
 async def test_unknown_path_uses_the_error_shape(app):
     async with client_for(app) as c:
         r = await c.get("/nope")

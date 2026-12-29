@@ -88,6 +88,12 @@ Forgets a conversation. Answers `204`.
 
 Answers before any authentication: `{"status": "ok", "version": "...", "commit": "..."}`.
 
+`commit` is the full 40-character commit the relay was built from, and is left out when that is not
+known. A native install reads it, on every request, from the first line of the `COMMIT` file beside
+the venv the relay runs from. The Docker image has no such file and reports its `RELAY_COMMIT`
+variable (the `GIT_COMMIT` build argument). When there is a `COMMIT` file it wins: `RELAY_COMMIT` is
+not looked at, even if the file is malformed.
+
 ## Running it
 
 With [uv](https://docs.astral.sh/uv/):
@@ -284,7 +290,10 @@ The installer is safe to run again; that is also how you upgrade. It:
   replaces it after that;
 - adds any missing setting to `/etc/conf.d/hey-claude-relay` without changing one you have set;
 - starts the relay, and adds it to the default runlevel, only once `check-config` passes. On a
-  first install that means it stops after installing and lists what to set.
+  first install that means it stops after installing and lists what to set;
+- leaves the app, the init script and the running service alone on a host that ha-deploy has
+  adopted (see [Continuous deployment](#continuous-deployment)). There it only refreshes the
+  `hey-claude-relay` command, adds missing settings and sets up log rotation.
 
 | Where | What |
 | --- | --- |
@@ -419,12 +428,90 @@ containing `$`, `#` or a quote needs care, because Compose treats those speciall
    It prints one `ok` line per check and sends two real turns to Claude.
 
 To update: `git pull`, then on Alpine build the installer again and run it on the host; with
-Docker, build the image again and `docker compose up -d`. A restart forgets conversations, held
+Docker, build the image again and `docker compose up -d`. An Alpine host can also be updated for you
+on every merge: see [Continuous deployment](#continuous-deployment). A restart forgets conversations, held
 calls and the lockout, which is by design.
 
 If something is wrong, the log (`/var/log/hey-claude-relay.log` on Alpine, `docker compose logs
 relay` with Docker) has one line per turn and one per refusal.
 Refusals name the reason (no assertion, an unlisted token, a bad audience) and never the token.
+
+## Continuous deployment
+
+[ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can build, deploy, verify, and roll
+back every green merge to `main` on an Alpine host that already runs the native install. This
+repository meets its contract (`docs/contract.md` there):
+
+- **`deploy/app.toml`** is the manifest: the `relay` user, the `hey-claude-relay` service and its init
+  script, two Alpine packages, and the build command. The relay keeps its state in memory, so
+  `data_dirs` is empty and nothing is snapshotted. Nothing in the file is host specific.
+- **`deploy/release/build.sh`** is the build. It runs unprivileged from a read-only export of the
+  commit and makes a relocatable venv from the host's own Python (3.13 or later: Alpine 3.24 has 3.14)
+  with exactly the dependencies in `uv.lock`. It downloads from PyPI only, never an interpreter.
+  ha-deploy installs the result as `/opt/hey-claude-relay/releases/<commit>` with a `COMMIT` file, and
+  points `/opt/hey-claude-relay/current` at the running one.
+- **One init script for both ways in**, `deploy/hey-claude-relay.initd`. It runs
+  `/opt/hey-claude-relay/current/venv/bin/python -m hey_claude_relay serve` when there is a current
+  release, and the installer's `/opt/hey-claude-relay/.venv` otherwise. The `hey-claude-relay` command
+  chooses the same way.
+- **Settings stay where they are.** `/etc/conf.d/hey-claude-relay` and `/etc/hey-claude-relay/relay.toml`
+  are never written by a deploy.
+- **CI rehearses it.** The `release` job runs `deploy/release/rehearse.sh`: a plain install, then a real
+  adopt, deploy, and rollback with ha-deploy pinned to a commit, on the deploy host's Alpine release.
+
+The registry line on the host (`/etc/ha-deploy/projects.conf`), with `<owner>` the GitHub owner and
+`<port>` this host's own `RELAY_PORT`:
+
+```
+hey-claude-relay name="Hey Claude relay" mode=release repo=<owner>/hey-claude-relay src=/srv/apps/hey-claude-relay dest=/opt/hey-claude-relay service=hey-claude-relay user=relay health=http://127.0.0.1:<port>/healthz checks="release,alpine-install (3.24)"
+```
+
+**The relay must listen on loopback.** The deployer checks health on `127.0.0.1`, and the installer
+sets `RELAY_BIND` to the host's LAN address, where loopback gets no answer. Set `RELAY_BIND=0.0.0.0`
+(the relay refuses that without an `[access]` table), or `127.0.0.1` if cloudflared runs on the same
+host outside Docker. Otherwise every deploy fails its health check.
+
+Adopting a host that runs the native install, once:
+
+1. Merge, and wait for CI on `main`.
+2. On the host, clone the repository as `deploy`:
+   `su -s /bin/sh deploy -c 'git clone https://github.com/<owner>/hey-claude-relay /srv/apps/hey-claude-relay'`.
+3. As root, check that the relay will answer on loopback: `vim /etc/conf.d/hey-claude-relay` and set
+   `RELAY_BIND` as above. Adopting restarts the relay, which is when it takes effect.
+4. As root, add the line above to the registry, with this host's port: `vim /etc/ha-deploy/projects.conf`.
+5. Check it, then reload:
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/hey-claude-relay/deploy/app.toml --project hey-claude-relay'
+   rc-service ha-deploy reload
+   ```
+6. Adopt, watching each step:
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy adopt hey-claude-relay --sha "$(git -C /srv/apps/hey-claude-relay rev-parse HEAD)"'
+   ```
+
+   Release zero is built from that commit, so it must be one that has `deploy/app.toml`. An install
+   older than that cannot be adopted at its own commit, which is why `--sha` names `main` here.
+7. Confirm the commit, and that the service still starts at boot:
+
+   ```sh
+   curl -s http://127.0.0.1:<port>/healthz
+   rc-update show default | grep hey-claude-relay     # if missing: rc-update add hey-claude-relay default
+   ```
+8. Refresh the `hey-claude-relay` command, so that it runs the current release too:
+   `install -m 755 /opt/hey-claude-relay/current/hey-claude-relay.wrapper /usr/local/bin/hey-claude-relay`.
+9. Later, once it has run from `current` for a while, remove what the old install left, the Python it
+   downloaded included. Do step 8 first: an older command stops working without these files.
+
+   ```sh
+   find /opt/hey-claude-relay -mindepth 1 -maxdepth 1 ! -name releases ! -name current -exec rm -rf {} +
+   rm -rf /opt/hey-claude-relay-runtime
+   hey-claude-relay check-config
+   ```
+
+After that, do not run a copy of the installer built before release mode was added: it would move
+`/opt/hey-claude-relay` aside, releases and all. One built from a current `main` is safe.
 
 ## Adding a Home Assistant speaker
 
@@ -484,7 +571,11 @@ uv run pytest               # no test needs a real server, a real API key or the
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh   # what CI's release job runs
 ```
+
+The rehearsal tests the commit that is checked out, not uncommitted changes, and needs a plain clone
+(in a linked worktree `.git` points outside the mount).
 
 ## License
 
