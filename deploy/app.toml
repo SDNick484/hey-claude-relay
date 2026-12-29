@@ -1,0 +1,37 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL (the host's own RELAY_PORT) and the pins this file must stay inside are in the deploy
+# host's own registry. deploy/release/rehearse.sh (the CI `release` job) runs a real adopt, deploy,
+# and rollback with it; tests/test_manifest.py checks it offline.
+schema = 1
+service_user = "relay"
+services = ["hey-claude-relay"]
+# python3 builds and runs the venv: Alpine 3.24's is 3.14, and pyproject.toml asks for 3.13 or
+# later. Every compiled dependency ships a musl wheel, so there is no compiler here.
+apk_packages = ["python3", "ca-certificates"]
+# Conversations, replayed turns, held calls and lockouts are in memory only, and a restart forgets
+# them by design. The relay writes nothing but its log, so there is nothing to snapshot.
+data_dirs = []
+build = ["sh", "deploy/release/build.sh"]
+# Enough for a cold start on a small, busy host.
+health_timeout_s = 60
+# Changes to these alone don't change what runs, so they don't need a deploy. The Dockerfile's uv
+# pin is read by the build, but uv.lock, not the version of uv, decides what a release holds.
+ignore_paths = [
+    ".dockerignore",
+    ".github",
+    ".gitignore",
+    "CLAUDE.md",
+    "Dockerfile",
+    "README.md",
+    "compose.example.yaml",
+    "deploy/release/rehearse.sh",
+    "docs",
+    "installer",
+    "relay.example.toml",
+    "scripts",
+    "tests",
+]
+
+[init_scripts]
+hey-claude-relay = "deploy/hey-claude-relay.initd"

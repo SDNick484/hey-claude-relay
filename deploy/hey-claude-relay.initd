@@ -1,6 +1,7 @@
 #!/sbin/openrc-run
 # shellcheck shell=sh disable=SC2034,SC1090  # OpenRC reads these variables; the conf file is the owner's
-# hey-claude-relay, installed by setup-hey-claude-relay.sh. Settings and secrets are in
+# hey-claude-relay, installed by setup-hey-claude-relay.sh and by ha-deploy's release mode
+# (deploy/app.toml). Settings and secrets are in
 # /etc/conf.d/hey-claude-relay; after editing it or relay.toml: rc-service hey-claude-relay restart
 name="hey-claude-relay"
 description="Hey Claude relay: spoken text in, a Claude reply out"
@@ -10,17 +11,23 @@ description="Hey Claude relay: spoken text in, a Claude reply out"
 set -a
 . "/etc/conf.d/${RC_SVCNAME}"
 set +a
-RELAY_COMMIT=$(cat /opt/hey-claude-relay/COMMIT 2>/dev/null || true)
-export RELAY_COMMIT
+
+# Under ha-deploy the code is the release that current points at; after the installer it is in
+# /opt/hey-claude-relay itself.
+if [ -x /opt/hey-claude-relay/current/venv/bin/python ]; then
+    directory="/opt/hey-claude-relay/current"
+    command="$directory/venv/bin/python"
+else
+    directory="/opt/hey-claude-relay"
+    command="$directory/.venv/bin/python"
+fi
 
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=10
 respawn_period=600
-command="/opt/hey-claude-relay/.venv/bin/python"
 command_args="-m hey_claude_relay serve"
 command_user="relay:relay"
-directory="/opt/hey-claude-relay"
 output_log="/var/log/hey-claude-relay.log"
 error_log="/var/log/hey-claude-relay.log"
 

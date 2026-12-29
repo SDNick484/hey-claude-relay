@@ -54,7 +54,7 @@ code=$(in_ct 'wget -S -qO- --post-data="{\"turn_id\":\"e2e\",\"text\":\"hi\"}" -
   "http://$(. /etc/conf.d/hey-claude-relay; echo "$RELAY_BIND:$RELAY_PORT")/v1/turn" 2>&1 | sed -n "s/^ *HTTP\/[0-9.]* \([0-9]*\).*/\1/p" | head -n1')
 [ "$code" = 403 ] || fail "a turn without credentials answered $code, not 403"
 health | grep -q '"status":"ok"' || fail "/healthz"
-commit=$(sed -n '/^__PAYLOAD_BELOW__$/,$p' dist/setup-hey-claude-relay.sh | tail -n +2 | base64 -d | tar -xzOf - hey-claude-relay/COMMIT)
+commit=$(sed -n '/^__PAYLOAD_BELOW__$/,$p' dist/setup-hey-claude-relay.sh | tail -n +2 | base64 -d | tar -xzOf - hey-claude-relay/COMMIT | sed -n 1p)
 case "$commit" in
   *-dirty | unknown) echo "(built from an uncommitted tree: /healthz leaves the commit out)" ;;
   *) health | grep -q "\"commit\":\"$commit\"" || fail "/healthz does not name $commit" ;;
