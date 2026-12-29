@@ -123,6 +123,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the deployer cannot fetch from a shallow clone
       - name: shellcheck the release scripts
         run: shellcheck -s sh deploy/release/build.sh deploy/release/rehearse.sh
       - name: Rehearse adopt, deploy, and rollback
